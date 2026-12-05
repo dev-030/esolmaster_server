@@ -1,0 +1,88 @@
+model MockTest {
+  id              String         @id @default(nanoid())
+  title           String
+  description     String?
+  entryType       EntryType
+  awardingBody    AwardingBody?
+  durationMinutes Int
+  passMark        Int?
+  status          MockTestStatus @default(DRAFT)
+  createdById     String
+  createdBy       User           @relation(fields: [createdById], references: [id])
+  sections        MockTestSection[]
+  attempts        MockTestAttempt[]
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+
+  @@index([status, entryType])
+  @@index([createdById])
+}
+
+model MockTestSection {
+  id           String             @id @default(nanoid())
+  mockTestId   String
+  skill        TaskType
+  order        Int
+  title        String
+  instructions String?
+  timeLimit    Int?
+  marks        Int?
+  taskId       String?
+  content      Json?
+  mockTest     MockTest           @relation(fields: [mockTestId], references: [id], onDelete: Cascade)
+  task         Task?              @relation(fields: [taskId], references: [id], onDelete: Restrict)
+  responses    MockTestResponse[]
+
+  @@index([mockTestId, order])
+  @@index([taskId])
+}
+
+model MockTestAttempt {
+  id                   String             @id @default(nanoid())
+  mockTestId           String
+  studentId            String
+  status               AttemptStatus      @default(IN_PROGRESS)
+  score                Int                @default(0)
+  percentage           Float?
+  isPassed             Boolean            @default(false)
+  currentSectionIndex  Int                @default(0)
+  currentQuestionIndex Int                @default(0)
+  startedAt            DateTime           @default(now())
+  completedAt          DateTime?
+  expiresAt            DateTime
+  mockTest             MockTest           @relation(fields: [mockTestId], references: [id], onDelete: Cascade)
+  student              User               @relation(fields: [studentId], references: [id], onDelete: Cascade)
+  responses            MockTestResponse[]
+
+  @@unique([studentId, mockTestId])
+  @@index([mockTestId, status])
+}
+
+model MockTestResponse {
+  id            String           @id @default(nanoid())
+  attemptId     String
+  sectionId     String
+  slotKey       String
+  questionId    String?
+  answerData    Json
+  isCorrect     Boolean?
+  transcript    String?
+  aiScore       Int?
+  aiFeedback    String?
+  aiCriteria    Json?
+  autoMarkedAt  DateTime?
+  answeredAt    DateTime         @default(now())
+  attempt       MockTestAttempt @relation(fields: [attemptId], references: [id], onDelete: Cascade)
+  section       MockTestSection @relation(fields: [sectionId], references: [id], onDelete: Cascade)
+  question      Question?        @relation(fields: [questionId], references: [id], onDelete: Cascade)
+
+  @@unique([attemptId, slotKey])
+  @@index([attemptId, sectionId])
+  @@index([questionId])
+}
+
+enum MockTestStatus {
+  DRAFT
+  PUBLISHED
+  ARCHIVED
+}

@@ -2,6 +2,18 @@ import { TaskService } from './task.service';
 import { TaskType } from './dto/task.dto';
 
 describe('TaskService multipart section images', () => {
+  it('lets a teacher reopen their own draft but not another teacher\'s', async () => {
+    const prisma = { task: { findUnique: jest.fn().mockResolvedValue({
+      id: 'task-1', createdById: 'teacher-1', status: 'DRAFT', isPublic: false, isPremium: false,
+    }) } };
+    const service = new TaskService(prisma as any, {} as any, {} as any);
+
+    await expect(service.findOne('task-1', { role: 'teacher', sub: 'teacher-1' }))
+      .resolves.toMatchObject({ id: 'task-1' });
+    await expect(service.findOne('task-1', { role: 'teacher', sub: 'teacher-2' }))
+      .rejects.toThrow('This activity is not available.');
+  });
+
   it('uploads binary section images and stores only their URLs', async () => {
     const prisma = { task: { create: jest.fn(({ data }) => data) } };
     const upload = {

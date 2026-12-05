@@ -3,19 +3,27 @@ import {
   NotFoundException,
   BadRequestException,
   ForbiddenException,
+  HttpException,
+  HttpStatus,
 } from '@nestjs/common';
 import { PrismaService } from 'src/database/prisma.service';
-import { SubmitAnswerDto } from './dto/attempt.dto';
+import { SubmitAnswerDto, WritingCheckDto } from './dto/attempt.dto';
 import { judgeAnswer } from './judge/judge.engine';
 import { resultBuilders } from './result-builder/result.engine';
 import { sanitizeQuestion } from './sanitize/sanitize-question';
 import { BadgeService } from 'src/badge/badge.service';
+import { MockGradingService } from 'src/mock-test/mock-grading.service';
+import { splitParagraphs, writingCriteriaFor } from 'src/mock-test/writing-criteria';
 
 @Injectable()
 export class AttemptService {
+  // Light rate limit for the free Gemini tier: checks per question per attempt.
+  private readonly writingChecks = new Map<string, number>();
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly studentBadgeService: BadgeService,
+    private readonly grading: MockGradingService,
   ) {}
 
   private calculateFinalResult(attempt: any) {
@@ -279,10 +287,36 @@ export class AttemptService {
       sanitizeQuestion(q),
     );
 
+    let readingContent = attempt.task.readingContent;
+    if (user.role === 'student' && attempt.task.type === 'LISTENING' && readingContent) {
+      try {
+        const content = JSON.parse(readingContent.content);
+        if (!content || typeof content !== 'object' || Array.isArray(content)) {
+          throw new Error('Invalid listening content');
+        }
+        readingContent = {
+          ...readingContent,
+          content: JSON.stringify({
+            ...content,
+            sections: Array.isArray(content.sections)
+              ? content.sections.map((section: any) => {
+                  const safeSection = { ...section };
+                  delete safeSection.content;
+                  return safeSection;
+                })
+              : [],
+          }),
+        };
+      } catch {
+        readingContent = { ...readingContent, content: '{"sections":[]}' };
+      }
+    }
+
     const baseResponse = {
       ...attempt,
       task: {
         ...attempt.task,
+        readingContent,
         questions: sanitizedQuestions,
       },
     };
@@ -295,6 +329,97 @@ export class AttemptService {
     }
 
     return baseResponse;
+  }
+
+  private writingPrompt(question: any): string {
+    const config = (question.config ?? {}) as any;
+    return [
+      String(config.question ?? question.content ?? ''),
+      config.taskPoints ? `Task points:\n${config.taskPoints}` : '',
+      config.sourceText
+        ? `The learner is replying to this text:\n${config.sourceText}`
+        : '',
+      config.formFields
+        ? `This is a form. Fields to fill in:\n${config.formFields}`
+        : '',
+      config.taskType === 'list'
+        ? `This is a list task: ${config.listCount ?? 5} items were asked for.`
+        : '',
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+  }
+
+  async checkWriting(
+    attemptId: string,
+    studentId: string,
+    dto: WritingCheckDto,
+  ) {
+    const attempt = await this.prisma.attempt.findUnique({
+      where: { id: attemptId },
+      include: { task: { include: { questions: true } } },
+    });
+    if (!attempt || attempt.studentId !== studentId)
+      throw new ForbiddenException();
+    if (attempt.status === 'COMPLETED')
+      throw new BadRequestException('Attempt already finished');
+
+    const question = attempt.task.questions.find(
+      (item) => item.id === dto.questionId,
+    );
+    if (!question)
+      throw new BadRequestException('Question not found in this activity');
+
+    const config = (question.config ?? {}) as any;
+    if (question.type !== 'QUESTION_ANSWER' || config.writing !== true)
+      throw new BadRequestException('This question is not a writing task');
+
+    const key = `${attemptId}:${dto.questionId}`;
+    const used = this.writingChecks.get(key) ?? 0;
+    if (used >= 10) {
+      throw new HttpException(
+        'You have checked this writing 10 times. Send it when you are ready, or try again later.',
+        HttpStatus.TOO_MANY_REQUESTS,
+      );
+    }
+    this.writingChecks.set(key, used + 1);
+    const checks = used + 1;
+
+    const level = (config.writingLevel ?? 'ENTRY1') as any;
+    const marks = typeof config.marks === 'number' ? config.marks : 1;
+    const prompt = this.writingPrompt(question);
+    const text = String(dto.text ?? '');
+
+    if (dto.finish) {
+      const result = await this.grading.gradeWriting({
+        level,
+        prompt,
+        responseText: text,
+        maxMarks: marks,
+      });
+      return { detail: result.detail, feedback: result.feedback, checks };
+    }
+
+    if (
+      dto.paragraphIndex != null &&
+      writingCriteriaFor(level).mode === 'paragraph'
+    ) {
+      const paragraph = await this.grading.gradeParagraph({
+        level,
+        prompt,
+        paragraph: text,
+        previousParagraphs: (dto.previousParagraphs ?? []).map(String),
+      });
+      return { paragraph, checks };
+    }
+
+    const result = await this.grading.gradeWriting({
+      level,
+      prompt,
+      responseText: text,
+      maxMarks: marks,
+    });
+    return { detail: result.detail, feedback: result.feedback, checks };
   }
 
   async processAnswer(
@@ -335,12 +460,51 @@ export class AttemptService {
       throw new BadRequestException('Incorrect question sequence');
     }
 
+    const questionConfig = (currentQuestion.config ?? {}) as any;
     const isInstruction = currentQuestion.type === 'INSTRUCTION';
-    const isCorrect = isInstruction ? false : judgeAnswer(
-      currentQuestion.type,
-      currentQuestion.config,
-      dto.answerData,
-    );
+    const isWriting =
+      currentQuestion.type === 'QUESTION_ANSWER' &&
+      questionConfig.writing === true;
+    let isCorrect = false;
+    let storedAnswer: any = dto.answerData;
+
+    if (isWriting) {
+      const text =
+        typeof dto.answerData === 'string'
+          ? dto.answerData
+          : String(dto.answerData?.text ?? '');
+      if (text.length > 6000) {
+        throw new BadRequestException('This writing is too long. Please shorten it and send it again.');
+      }
+      const marked = await this.grading.gradeWriting({
+        level: (questionConfig.writingLevel ?? 'ENTRY1') as any,
+        prompt: this.writingPrompt(currentQuestion),
+        responseText: text,
+        maxMarks:
+          typeof questionConfig.marks === 'number'
+            ? questionConfig.marks
+            : 1,
+      });
+      isCorrect =
+        marked.detail.criteria.length > 0 &&
+        marked.detail.criteria.every((criterion) => criterion.met);
+      storedAnswer = {
+        text,
+        paragraphs: splitParagraphs(text),
+        marking: marked.detail,
+        checks: Math.max(
+          Number((dto.answerData as any)?.checks) || 0,
+          this.writingChecks.get(`${attemptId}:${dto.questionId}`) ?? 0,
+        ),
+      };
+    } else if (!isInstruction) {
+      // Every other type keeps the objective judging engine.
+      isCorrect = judgeAnswer(
+        currentQuestion.type,
+        currentQuestion.config,
+        dto.answerData,
+      );
+    }
     const isLastQuestion =
       attempt.currentQuestionIndex === attempt.task.questions.length - 1;
 
@@ -350,7 +514,7 @@ export class AttemptService {
         data: {
           attemptId,
           questionId: dto.questionId,
-          answerData: isInstruction ? '' : dto.answerData,
+          answerData: isInstruction ? '' : storedAnswer,
           isCorrect,
         },
         include: { question: { include: { criterion: true } } },

@@ -50,21 +50,51 @@ const toMatchingPairs = (config: any) => {
     .filter((pair: any) => Boolean(pair));
 };
 
+const EXAM_HINT_KEYS = [
+  'audioUrl',
+  'wordLimit',
+  'targetMin',
+  'taskType',
+  'taskPoints',
+  'prepSeconds',
+  'speakSeconds',
+  'skillCode',
+  // Writing: the text or picture learners reply to, and form field labels.
+  'sourceText',
+  'sourceImage',
+  'formFields',
+  // Writing: list length, the proofreading text (corrections stay hidden), and
+  // practice-writing flags so the learner renderer knows what to show.
+  'listCount',
+  'proofText',
+  'writing',
+  'writingLevel',
+];
+
 export const sanitizeQuestion = (question: any) => {
   const config = parseConfig(question.config);
   const safe = (safeConfig: Record<string, any>) => ({
     ...safeConfig,
     sectionId: config.sectionId,
     marks: config.marks ?? question.marks ?? 1,
+    // Exam hints for the player (audio, timing, length, task bullets); never answer keys.
+    ...Object.fromEntries(
+      EXAM_HINT_KEYS.filter((key) => config[key] != null).map((key) => [key, config[key]]),
+    ),
   });
 
   switch (question.type) {
     case 'MCQ':
+    case 'TRUE_FALSE':
       return {
         ...question,
         config: safe({
           question: config.question,
           options: config.options,
+          // How many to pick, never which ones.
+          ...(Array.isArray(config.correctIndexes) && config.correctIndexes.length > 1
+            ? { choose: config.correctIndexes.length }
+            : {}),
         }),
       };
 
@@ -137,10 +167,21 @@ export const sanitizeQuestion = (question: any) => {
         }),
       };
 
+    case 'INSTRUCTION':
+      return {
+        ...question,
+        config: safe({
+          heading: config.heading,
+          instruction: config.instruction,
+          // The mock builder keeps instruction lines in `question`.
+          question: config.question,
+        }),
+      };
+
     default:
       return {
         ...question,
-        config: safe(config),
+        config: safe({ question: config.question }),
       };
   }
 };

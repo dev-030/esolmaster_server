@@ -2,7 +2,7 @@ import { Controller, Post, Get, Body, Param, UseGuards, Req } from '@nestjs/comm
 import { AttemptService } from './attempt.service';
 import { AuthGuard } from '@nestjs/passport';
 import { Roles } from 'src/decorator/role.decorator';
-import { SubmitAnswerDto } from './dto/attempt.dto';
+import { SubmitAnswerDto, WritingCheckDto } from './dto/attempt.dto';
 import { RolesGuard } from 'src/guards/role.guard';
 
 @Controller('attempts')
@@ -24,7 +24,14 @@ export class AttemptController {
     return this.attemptService.getAttemptState(id, req.user);
   }
 
-  // 3. Submit an answer (The Judging Engine)
+  // 3. Check a writing task (criteria + SPaG codes) before submitting.
+  @Post(':id/writing-check')
+  @Roles(['student'])
+  checkWriting(@Param('id') id: string, @Body() dto: WritingCheckDto, @Req() req) {
+    return this.attemptService.checkWriting(id, req.user.sub, dto);
+  }
+
+  // 4. Submit an answer (The Judging Engine)
   @Post(':id/answer')
   @Roles(['student'])
   submitAnswer(@Param('id') id: string, @Body() dto: SubmitAnswerDto, @Req() req) {

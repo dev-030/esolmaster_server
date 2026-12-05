@@ -1,0 +1,12 @@
+model TtsAudioAsset {
+  id                 String   @id @default(nanoid())
+  textHash           String
+  voice              String
+  language           String   @default("en-gb")
+  modelRevision      String
+  cloudinaryPublicId String   @unique
+  audioUrl           String
+  createdAt          DateTime @default(now())
+
+  @@unique([textHash, voice, language, modelRevision])
+}

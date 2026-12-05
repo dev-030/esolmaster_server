@@ -22,6 +22,8 @@ model User {
   student                StudentProfile?
   studentSkillProgresses StudentSkillProgress[]
   tasks                  Task[]
+  mockTests              MockTest[]
+  mockTestAttempts       MockTestAttempt[]
   teacher                TeacherProfile?
   userSubscription       UserSubscription?
   enrolledClasses        Class[]                @relation("StudentClasses")

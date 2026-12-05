@@ -36,8 +36,35 @@ export class UploadService {
     return this.uploadToCloudinary(file, folder, 'image');
   }
 
-  async uploadTemporaryPdf(file: Express.Multer.File): Promise<{ secure_url: string, public_id: string }> {
+  async uploadGeneratedAudio(
+    audio: Buffer,
+    publicId: string,
+  ): Promise<{ secureUrl: string; publicId: string }> {
     return new Promise((resolve, reject) => {
+      const uploadStream = this.cloudinary.uploader.upload_stream(
+        {
+          folder: 'generated_speech',
+          public_id: publicId,
+          resource_type: 'video',
+          // Stored as small mono MP3 (~12x smaller than WAV) so it loads fast on slow connections.
+          format: 'mp3',
+          transformation: [{ audio_codec: 'mp3', bit_rate: '32k', audio_frequency: 22050 }],
+          overwrite: true,
+        },
+        (error, result) => {
+          if (error) return reject(error);
+          if (!result?.secure_url || !result.public_id) {
+            return reject(new Error('Cloudinary did not return an audio asset'));
+          }
+          resolve({ secureUrl: result.secure_url, publicId: result.public_id });
+        },
+      );
+
+      Readable.from(audio).pipe(uploadStream);
+    });
+  }
+
+  async uploadTemporaryPdf(file: Express.Multer.File): Promise<{ secure_url: string, public_id: string }> {    return new Promise((resolve, reject) => {
       const uploadStream = this.cloudinary.uploader.upload_stream(
         { folder: 'temp_pdfs', resource_type: 'image' },
         (error, result) => {
@@ -59,7 +86,7 @@ export class UploadService {
     });
   }
 
-  async deleteFile(publicId: string): Promise<void> {
-    await this.cloudinary.uploader.destroy(publicId, { resource_type: 'image' });
+  async deleteFile(publicId: string, resourceType: 'image' | 'video' = 'image'): Promise<void> {
+    await this.cloudinary.uploader.destroy(publicId, { resource_type: resourceType, invalidate: true });
   }
 }

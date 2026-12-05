@@ -12,6 +12,7 @@ import {
   UploadedFiles,
   UploadedFile,
   Delete,
+  StreamableFile,
 } from '@nestjs/common';
 import { TaskService } from './task.service';
 import { AuthGuard } from '@nestjs/passport';
@@ -25,14 +26,58 @@ import {
 } from '@nestjs/platform-express';
 import { UpdateTaskDto } from './dto/update-task.dto';
 import { PaginationQueryDto } from 'common/dto/pagination.dto';
+import { KOKORO_VOICES, TtsService } from './tts.service';
+import { GEMINI_VOICES } from './gemini-tts';
+
+/** Draft audio comes back as WAV bytes; saved audio as its Cloudinary details. */
+const asDraftAudio = <T>(result: T | Buffer) =>
+  Buffer.isBuffer(result) ? new StreamableFile(result, { type: 'audio/wav' }) : result;
 
 @Controller('tasks')
 @UseGuards(AuthGuard('jwt'), RolesGuard)
 export class TaskController {
-  constructor(private readonly taskService: TaskService) {}
+  constructor(
+    private readonly taskService: TaskService,
+    private readonly ttsService: TtsService,
+  ) {}
+
+  @Get('audio/voices')
+  @Roles(['admin', 'teacher'])
+  getSpeechVoices() {
+    return [...GEMINI_VOICES.map(({ id, label }) => ({ id, label: `Gemini · ${label}` })), ...KOKORO_VOICES];
+  }
+
+  @Post('audio/generate')
+  @Roles(['admin', 'teacher'])
+  async generateSpeech(@Body() body: { text: string; voice: string; force?: boolean; speed?: number; style?: string; draft?: boolean }) {
+    return asDraftAudio(
+      await this.ttsService.generate(
+        body?.text,
+        body?.voice,
+        Boolean(body?.force),
+        Number(body?.speed ?? 1),
+        body?.style ?? 'normal',
+        Boolean(body?.draft),
+      ),
+    );
+  }
+
+  @Post('audio/dialogue')
+  @Roles(['admin', 'teacher'])
+  async generateDialogue(@Body() body: { lines: { text: string; voice: string }[]; force?: boolean; speed?: number; style?: string; draft?: boolean }) {
+    return asDraftAudio(
+      await this.ttsService.generateDialogue(
+        body?.lines,
+        Boolean(body?.force),
+        Number(body?.speed ?? 1),
+        body?.style ?? 'normal',
+        Boolean(body?.draft),
+      ),
+    );
+  }
 
   @Post()
-  @Roles(['admin'])
+  @Roles(['admin', 'teacher'])
   @UseInterceptors(
     FileFieldsInterceptor(
       [
@@ -68,7 +113,7 @@ export class TaskController {
   }
 
   @Patch(':id')
-  @Roles(['admin'])
+  @Roles(['admin', 'teacher'])
   @UseInterceptors(
     AnyFilesInterceptor({ limits: { fileSize: 8 * 1024 * 1024, files: 31 } }),
   )
@@ -147,7 +192,7 @@ export class TaskController {
   }
 
   @Delete(':id')
-  @Roles(['admin'])
+  @Roles(['admin', 'teacher'])
   async remove(@Param('id') id: string, @Req() req) {
     return this.taskService.deleteTask(id, req.user);
   }

@@ -17,6 +17,7 @@ model Task {
   grammarContent  GrammarTask?
   premiumInPlans  PlanPremiumTask[]
   questions       Question[]
+  mockTestSections MockTestSection[]
   readingContent  ReadingTask?
   createdBy       User              @relation(fields: [createdById], references: [id])
   folder          Folder?           @relation(fields: [folderId], references: [id])
@@ -85,6 +86,7 @@ model Question {
   criterion      Criterion?      @relation(fields: [criterionId], references: [id])
   task           Task            @relation(fields: [taskId], references: [id], onDelete: Cascade)
   studentAnswers StudentAnswer[]
+  mockTestResponses MockTestResponse[]
 
   @@index([taskId, order])
   @@index([criterionId])

@@ -1,4 +1,5 @@
 import axios from 'axios';
+// Shared Gemini JSON helper: src/common/gemini.ts (kept separate here for the PDF pipeline).
 import { parseOffice } from 'officeparser';
 import {
   ConflictException,
@@ -108,11 +109,11 @@ export class TaskService {
          * Reading Content
          */
         readingContent:
-          type === TaskType.READING && content && entryType?.length
+          (type === TaskType.READING || type === TaskType.LISTENING) && content
             ? {
                 create: {
                   content,
-                  entryType,
+                  entryType: entryType ?? [],
                   awardingBody,
                   passMark,
                   passLogic: dto.passLogic,
@@ -338,7 +339,7 @@ export class TaskService {
       /**
        * update reading/grammar content
        */
-      if (existingTask.type === 'READING') {
+      if (existingTask.type === 'READING' || existingTask.type === 'LISTENING') {
         const shouldUpdateReading =
           dto.content !== undefined ||
           dto.entryType !== undefined ||
@@ -426,10 +427,7 @@ export class TaskService {
             role === 'admin'
               ? (dto.isPremium ?? existingTask.isPremium)
               : existingTask.isPremium,
-          status:
-            role === 'admin'
-              ? (dto.status ?? existingTask.status)
-              : existingTask.status,
+          status: dto.status ?? existingTask.status,
           timeLimit: dto.timeLimit !== undefined ? dto.timeLimit : existingTask.timeLimit,
           feedbackMode: dto.feedbackMode !== undefined ? dto.feedbackMode : existingTask.feedbackMode,
         },
@@ -696,8 +694,10 @@ export class TaskService {
     }
 
     if (role === 'teacher') {
-      where.isPublic = true;
-      where.status = 'APPROVED';
+      where.OR = [
+        { createdById: userId },
+        { isPublic: true, status: 'APPROVED' },
+      ];
     }
 
     const [rawData, total] = await this.prisma.$transaction([
@@ -749,13 +749,14 @@ export class TaskService {
     });
 
     if (!task) throw new NotFoundException('Task not found');
-    if (user.role !== 'admin' && (!task.isPublic || task.status !== 'APPROVED')) {
+    const ownsTask = task.createdById === user.sub;
+    if (user.role !== 'admin' && !ownsTask && (!task.isPublic || task.status !== 'APPROVED')) {
       throw new ForbiddenException('This activity is not available.');
     }
 
     // Listing a premium activity is fine for discovery, but its content must
     // not be readable unless the teacher's active package contains it.
-    if (user.role === 'teacher' && task.isPremium) {
+    if (user.role === 'teacher' && task.isPremium && !ownsTask) {
       const subscription = await this.prisma.userSubscription.findUnique({
         where: { userId: user.sub },
         select: { planId: true, billingStatus: true },

@@ -15,6 +15,65 @@ const normalizeValue = (value: unknown): string =>
     .trim()
     .toLowerCase();
 
+const correctOptionsOf = (config: any): string[] =>
+  (Array.isArray(config?.correctIndexes) ? config.correctIndexes : [])
+    .map((index: number) => config.options?.[index])
+    .filter((option: unknown) => option != null)
+    .map(normalizeValue);
+
+// Loose form for answers marked on meaning: no case, punctuation, currency signs or leading article.
+const looseValue = (value: unknown): string =>
+  normalizeValue(value)
+    .replace(/[£$€]/g, '')
+    .replace(/[^\p{L}\p{N}.\s]|\.(?!\d)/gu, ' ')
+    .replace(/^(the|a|an)\s+/, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+const editDistance = (a: string, b: string): number => {
+  let previous = Array.from({ length: b.length + 1 }, (_, index) => index);
+  for (let i = 1; i <= a.length; i += 1) {
+    const current = [i];
+    for (let j = 1; j <= b.length; j += 1) {
+      current[j] = Math.min(previous[j] + 1, current[j - 1] + 1, previous[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    }
+    previous = current;
+  }
+  return previous[b.length];
+};
+
+// Small spelling slips pass; numbers must match exactly, since a wrong number is a wrong answer.
+export const closeEnough = (studentAnswer: string, expected: string): boolean => {
+  const student = looseValue(studentAnswer);
+  const answer = looseValue(expected);
+  if (!student) return false;
+  if (student === answer) return true;
+  if (/\d/.test(student) || /\d/.test(answer)) return false;
+  const allowed = answer.length >= 8 ? 2 : answer.length >= 4 ? 1 : 0;
+  return editDistance(student, answer) <= allowed;
+};
+
+export const gapResults = (config: any, studentData: any): boolean[] => {
+  const parsedConfig = parseConfig(config);
+  const expected = Array.isArray(parsedConfig?.gapAnswers)
+    ? parsedConfig.gapAnswers
+    : [];
+  const answers = Array.isArray(studentData) ? studentData : [];
+  return expected.map((entry: unknown, index: number) => {
+    const student = answers[index];
+    if (typeof student !== 'string') return false;
+    const alternatives = String(entry ?? '')
+      .split(' / ')
+      .map((part) => part.trim())
+      .filter(Boolean);
+    return alternatives.some((alternative) =>
+      parsedConfig?.ignoreSpelling
+        ? closeEnough(student, alternative)
+        : normalizeValue(student) === normalizeValue(alternative),
+    );
+  });
+};
+
 const extractMatchingPairsFromConfig = (config: any): string[] => {
   if (Array.isArray(config?.pairs)) {
     return config.pairs
@@ -75,7 +134,15 @@ export const judgeAnswer = (
   if (!parsedConfig) return false;
 
   switch (type) {
+    case 'TRUE_FALSE': // stored like an MCQ: options ["TRUE","FALSE"] + correctIndex
     case 'MCQ': {
+      const keys = correctOptionsOf(parsedConfig);
+      if (keys.length > 1) {
+        // "Choose 2 answers": every correct option and nothing else.
+        if (!Array.isArray(studentData)) return false;
+        const chosen = new Set(studentData.map(normalizeValue));
+        return chosen.size === keys.length && keys.every((key) => chosen.has(key));
+      }
       if (typeof studentData !== 'string') return false;
 
       const correctOption = parsedConfig.options?.[parsedConfig.correctIndex];
@@ -101,13 +168,26 @@ export const judgeAnswer = (
     }
 
     case 'QUESTION_ANSWER': {
+      if (
+        Array.isArray(parsedConfig.gapAnswers) &&
+        parsedConfig.gapAnswers.length > 1
+      ) {
+        if (!Array.isArray(studentData)) return false;
+        const results = gapResults(parsedConfig, studentData);
+        return results.length > 0 && results.every(Boolean);
+      }
+
       if (typeof studentData !== 'string') return false;
 
       if (!parsedConfig.answer) return false;
 
-      return (
-        studentData.trim().toLowerCase() ===
-        parsedConfig.answer.trim().toLowerCase()
+      const accepted = [parsedConfig.answer, ...String(parsedConfig.acceptedAnswers ?? '').split('\n')]
+        .map((answer) => String(answer).trim())
+        .filter(Boolean);
+      return accepted.some((answer) =>
+        parsedConfig.ignoreSpelling
+          ? closeEnough(studentData, answer)
+          : normalizeValue(studentData) === normalizeValue(answer),
       );
     }
 
