@@ -12,6 +12,7 @@ import * as bcrypt from 'bcrypt';
 import * as geoip from 'geoip-lite';
 import { MailService } from 'src/mail/mail.service';
 import { calculateLevel } from 'common/utils/calculationxp';
+import { generateUsername } from './username';
 
 @Injectable()
 export class AuthService {
@@ -65,6 +66,10 @@ export class AuthService {
           })
         : null;
 
+    // Learners no longer choose a username at sign-up; it is made from their name.
+    const username =
+      dto.role === 'student' ? await this.newUsername(dto.firstName, dto.lastName) : undefined;
+
     const result = await this.prisma.$transaction(async (tx) => {
       const user = await tx.user.create({
         data: {
@@ -81,7 +86,7 @@ export class AuthService {
         await tx.studentProfile.create({
           data: {
             userId: user.id,
-            username: dto.username,
+            username: username!,
           },
         });
       }
@@ -152,6 +157,12 @@ export class AuthService {
     };
   }
 
+  private newUsername(firstName?: string, lastName?: string) {
+    return generateUsername(firstName, lastName, async (u) =>
+      Boolean(await this.prisma.studentProfile.findUnique({ where: { username: u }, select: { id: true } })),
+    );
+  }
+
   async googleLogin(req: any) {
     const googleUser = req.user;
 
@@ -160,6 +171,10 @@ export class AuthService {
     });
 
     if (!user) {
+      // Learners need nothing more than a username, which is made from their name, so they skip onboarding.
+      // Teachers still go to onboarding for their subject and organisation.
+      const isStudent = (googleUser.roleIntent || 'student') === 'student';
+      const username = isStudent ? await this.newUsername(googleUser.firstName, googleUser.lastName) : undefined;
       user = await this.prisma.$transaction(async (tx) => {
         const createdUser = await tx.user.create({
           data: {
@@ -167,9 +182,13 @@ export class AuthService {
             firstName: googleUser.firstName,
             lastName: googleUser.lastName,
             role: googleUser.roleIntent || 'student',
-            isOnboarded: false,
+            isOnboarded: isStudent,
           },
         });
+
+        if (username) {
+          await tx.studentProfile.create({ data: { userId: createdUser.id, username } });
+        }
 
         if ((googleUser.roleIntent || 'student') === 'teacher') {
           const freePlan = await tx.subscriptionPlan.findFirst({
@@ -390,19 +409,14 @@ export class AuthService {
     if (!user) throw new NotFoundException('User not found');
 
     // 2. Use UPSERT instead of update to handle missing profile records
+    // Learners get a username made from their name; an existing one is kept.
     if (user.role === 'student') {
-      await this.prisma.studentProfile.upsert({
-        where: { userId: userId },
-        // If profile doesn't exist, create it
-        create: {
-          userId: userId,
-          username: dto.username,
-        },
-        // If profile exists, update it
-        update: {
-          username: dto.username,
-        },
-      });
+      const existing = await this.prisma.studentProfile.findUnique({ where: { userId } });
+      if (!existing) {
+        await this.prisma.studentProfile.create({
+          data: { userId, username: await this.newUsername(user.firstName, user.lastName) },
+        });
+      }
     }
 
     if (user.role === 'teacher') {
